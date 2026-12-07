@@ -1,0 +1,174 @@
+
+goose68.png
+size: 269,269
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+atai_bmaozi
+  rotate: true
+  xy: 2, 22
+  size: 61, 41
+  orig: 63, 43
+  offset: 1, 1
+  index: -1
+atai_bmaozidai
+  rotate: false
+  xy: 111, 31
+  size: 11, 26
+  orig: 13, 28
+  offset: 1, 1
+  index: -1
+atai_bshenti
+  rotate: true
+  xy: 174, 177
+  size: 90, 80
+  orig: 92, 82
+  offset: 1, 1
+  index: -1
+atai_btou
+  rotate: true
+  xy: 45, 15
+  size: 71, 64
+  orig: 73, 66
+  offset: 1, 1
+  index: -1
+atai_byaodai
+  rotate: true
+  xy: 125, 90
+  size: 92, 29
+  orig: 98, 34
+  offset: 3, 1
+  index: -1
+atai_byoujiao
+  rotate: true
+  xy: 2, 2
+  size: 18, 26
+  orig: 20, 28
+  offset: 1, 1
+  index: -1
+atai_byoushou
+  rotate: false
+  xy: 199, 100
+  size: 31, 29
+  orig: 33, 31
+  offset: 1, 1
+  index: -1
+atai_bzui
+  rotate: false
+  xy: 232, 47
+  size: 19, 19
+  orig: 21, 21
+  offset: 1, 1
+  index: -1
+atai_bzuojiao
+  rotate: false
+  xy: 232, 19
+  size: 18, 26
+  orig: 20, 28
+  offset: 1, 1
+  index: -1
+atai_bzuoshou
+  rotate: true
+  xy: 232, 111
+  size: 23, 29
+  orig: 25, 31
+  offset: 1, 1
+  index: -1
+atai_zbanshou
+  rotate: false
+  xy: 232, 136
+  size: 17, 39
+  orig: 19, 41
+  offset: 1, 1
+  index: -1
+atai_zbiaoqing
+  rotate: true
+  xy: 156, 99
+  size: 30, 41
+  orig: 32, 43
+  offset: 1, 1
+  index: -1
+atai_zluosidao
+  rotate: false
+  xy: 156, 147
+  size: 12, 35
+  orig: 14, 37
+  offset: 1, 1
+  index: -1
+atai_zmaozi
+  rotate: false
+  xy: 170, 131
+  size: 60, 44
+  orig: 62, 46
+  offset: 1, 1
+  index: -1
+atai_zmaozidai
+  rotate: false
+  xy: 111, 5
+  size: 9, 24
+  orig: 11, 26
+  offset: 1, 1
+  index: -1
+atai_zshenti
+  rotate: true
+  xy: 45, 88
+  size: 94, 78
+  orig: 96, 80
+  offset: 1, 1
+  index: -1
+atai_ztou
+  rotate: false
+  xy: 125, 23
+  size: 75, 65
+  orig: 77, 67
+  offset: 1, 1
+  index: -1
+atai_zyaodai
+  rotate: true
+  xy: 2, 85
+  size: 97, 41
+  orig: 97, 41
+  offset: 0, 0
+  index: -1
+atai_zyaodaishang
+  rotate: true
+  xy: 111, 59
+  size: 27, 11
+  orig: 27, 11
+  offset: 0, 0
+  index: -1
+atai_zyoujiao
+  rotate: false
+  xy: 202, 14
+  size: 17, 26
+  orig: 19, 28
+  offset: 1, 1
+  index: -1
+atai_zyoushou
+  rotate: true
+  xy: 202, 42
+  size: 24, 28
+  orig: 26, 30
+  offset: 1, 1
+  index: -1
+atai_zzuojiao
+  rotate: false
+  xy: 233, 82
+  size: 17, 27
+  orig: 19, 29
+  offset: 1, 1
+  index: -1
+atai_zzuoshou
+  rotate: false
+  xy: 202, 68
+  size: 29, 30
+  orig: 32, 32
+  offset: 1, 1
+  index: -1
+yingzi
+  rotate: false
+  xy: 2, 184
+  size: 170, 83
+  orig: 172, 85
+  offset: 1, 1
+  index: -1

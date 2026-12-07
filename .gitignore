@@ -1,0 +1,14 @@
+# macOS 系统与文件夹图标残留
+.DS_Store
+Icon?
+Icon
+._*
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 日志与临时包
+*.log
+*.zip

@@ -2103,6 +2103,15 @@
       </div>
     </header>
 
+    <!-- macOS 隐私权限受限提醒（检测到桌面/下载/废纸篓/微信目录被系统拦截时自动显示） -->
+    <div class="health-banner health-warning" id="permBanner" style="display:none;margin-bottom:16px;">
+      <div id="permBannerText" style="line-height:1.6;"></div>
+      <div style="display:flex;gap:8px;flex-shrink:0;">
+        <button class="btn btn-sm" id="btnHidePermBanner">知道了</button>
+        <button class="btn btn-sm btn-primary" id="btnRescanAfterPerm">已授权，重扫</button>
+      </div>
+    </div>
+
     <!-- 移入废纸篓后的空间释放引导闭环 -->
     <div class="trash-followup" id="trashFollowup">
       <div id="trashFollowupText">文件已安全放进废纸篓！确认常用软件正常后，清空废纸篓就能真正腾出硬盘空间。</div>
@@ -2503,7 +2512,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <div>
             <h3 style="font-size:16px;">大文件与久未打开文件雷达</h3>
-            <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;" id="largeStatus">扫描下载、影片、文稿与桌面中的大文件（自动跳过 Git 代码仓库和 App 内部文件）</div>
+            <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;" id="largeStatus">扫描下载、影片、文稿、桌面、图片散落文件与主目录根大文件（自动跳过 Git 仓库、照片图库与 App 内部）</div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <select id="selMinMb" class="btn btn-sm" style="font-weight:500;">
@@ -2693,6 +2702,7 @@
     // 为具体软件小卡片提供辨识度图标与柔和背景色
     const SUB_META = {
       browser_chrome: { icon: "🌐", bg: "#eff6ff" },
+      browser_safari: { icon: "🧭", bg: "#eff6ff" },
       browser_edge: { icon: "🌐", bg: "#eff6ff" },
       browser_arc: { icon: "🌈", bg: "#f5f3ff" },
       browser_brave: { icon: "🦁", bg: "#fff7ed" },
@@ -2896,11 +2906,25 @@
     }
 
     function renderOverview() {
-      const { disk, apfsSnapshots, summary, greenItems, yellowItems, scannedAt, durationSec, version } = scanData;
+      const { disk, apfsSnapshots, permissionWarnings, summary, greenItems, yellowItems, scannedAt, durationSec, version } = scanData;
       document.getElementById("versionText").textContent = "阿泰清透版 v" + version;
       document.getElementById("scanStatus").textContent = `上次只读扫描：${scannedAt}（耗时 ${durationSec} 秒）`;
       document.getElementById("badgeGreen").textContent = fmtBytes(summary.safeBytes);
       document.getElementById("badgeYellow").textContent = fmtBytes(summary.yellowBytes);
+
+      // macOS 隐私权限（TCC）受限提示横幅：防止权限不足导致静默显示 0 B
+      const permBanner = document.getElementById("permBanner");
+      if (permBanner) {
+        if (permissionWarnings && permissionWarnings.length > 0) {
+          const labels = permissionWarnings.map(w => w.label).join("、");
+          document.getElementById("permBannerText").innerHTML =
+            `⚠️ <strong>系统隐私权限受限，以下目录暂无法读取：${escapeHtml(labels)}</strong><br />` +
+            `<span style="font-size:12px;">请打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限（或文件和文件夹）」，勾选当前终端/应用后再点右侧「已授权，重扫」。</span>`;
+          permBanner.style.display = "flex";
+        } else {
+          permBanner.style.display = "none";
+        }
+      }
 
       // 硬盘健康水位 + 系统临时备份横幅（大白话）
       const banner = document.getElementById("healthBanner");
@@ -3126,6 +3150,10 @@
         { label: "个人主目录 (~)", path: home },
         { label: "应用程序 (/Applications)", path: "/Applications" },
       ];
+      // 若检测到外接硬盘，自动追加快捷只读透视入口
+      (scanData.externalVolumes || []).forEach(v => {
+        presets.push({ label: `外接盘 (${v.name})`, path: v.path });
+      });
       const pills = document.getElementById("quickPills");
       pills.innerHTML = "";
       presets.forEach((pr, idx) => {
@@ -4040,6 +4068,12 @@
       }
     }
 
+    document.getElementById("btnHidePermBanner").addEventListener("click", () => {
+      document.getElementById("permBanner").style.display = "none";
+    });
+    document.getElementById("btnRescanAfterPerm").addEventListener("click", () => {
+      runFullWizardScan();
+    });
     document.getElementById("btnScanLfs").addEventListener("click", loadGitLfs);
     document.getElementById("btnAddLfsDir").addEventListener("click", () => pickCustomLfsDir(true));
     document.getElementById("btnLfsSelectAll").addEventListener("click", () => {

@@ -48,6 +48,8 @@ SESSION_TOKEN = secrets.token_urlsafe(24)
 TRASH_RECORDS = []
 # 本次会话用户手动指定的额外 Git 仓库扫描根目录（支持深层目录或外接硬盘）
 CUSTOM_LFS_ROOTS = []
+# 本次会话自动/手动扫描合法发现的 Git LFS 仓库集合（支持通过桌面软链接定位到外接盘仓库）
+DISCOVERED_LFS_REPOS = set()
 
 # 绝对禁止直接删除的顶层目录（允许删其内部具体子项，但绝不允许删这些目录本身）
 PROTECTED_EXACT = {
@@ -120,6 +122,7 @@ SIMPLE_MODE_ALLOWED_ROOTS = (
     os.path.join(HOME, "Desktop"),
     os.path.join(HOME, "Movies"),
     os.path.join(HOME, "Documents"),
+    os.path.join(HOME, "Pictures"),
 )
 
 
@@ -135,7 +138,7 @@ GREEN_DEFINITIONS = [
         "name": "浏览器网页缓存",
         "desc": "只清网页图片与临时文件，保留书签、密码与登录状态",
         "level": "safe",
-        "watchApps": ["Google Chrome", "Microsoft Edge", "Arc", "Brave Browser", "firefox"],
+        "watchApps": ["Google Chrome", "Microsoft Edge", "Arc", "Brave Browser", "firefox", "Safari"],
         "subItems": [
             {
                 "id": "browser_chrome",
@@ -143,6 +146,13 @@ GREEN_DEFINITIONS = [
                 "desc": "只清临时网页图片与脚本，保留书签、密码和账号登录",
                 "mode": "paths",
                 "paths": [p("Library", "Caches", "Google", "Chrome")],
+            },
+            {
+                "id": "browser_safari",
+                "name": "Safari 网页缓存",
+                "desc": "只清 Safari 网页临时缓存，保留书签、历史与钥匙串密码",
+                "mode": "paths",
+                "paths": [p("Library", "Caches", "com.apple.Safari")],
             },
             {
                 "id": "browser_edge",
@@ -192,6 +202,9 @@ GREEN_DEFINITIONS = [
                     p("Library", "Application Support", "Codex", "Cache"),
                     p("Library", "Application Support", "Codex", "Code Cache"),
                     p("Library", "Application Support", "Codex", "GPUCache"),
+                    p("Library", "Application Support", "Codex", "DawnGraphiteCache"),
+                    p("Library", "Application Support", "Codex", "DawnWebGPUCache"),
+                    p("Library", "Application Support", "Codex", "Crashpad"),
                 ],
             },
             {
@@ -204,6 +217,9 @@ GREEN_DEFINITIONS = [
                     p("Library", "Application Support", "Antigravity", "Cache"),
                     p("Library", "Application Support", "Antigravity", "Code Cache"),
                     p("Library", "Application Support", "Antigravity", "GPUCache"),
+                    p("Library", "Application Support", "Antigravity", "DawnGraphiteCache"),
+                    p("Library", "Application Support", "Antigravity", "DawnWebGPUCache"),
+                    p("Library", "Application Support", "Antigravity", "Crashpad"),
                 ],
             },
             {
@@ -215,6 +231,9 @@ GREEN_DEFINITIONS = [
                     p("Library", "Application Support", "Claude", "Cache"),
                     p("Library", "Application Support", "Claude", "Code Cache"),
                     p("Library", "Application Support", "Claude", "GPUCache"),
+                    p("Library", "Application Support", "Claude", "DawnGraphiteCache"),
+                    p("Library", "Application Support", "Claude", "DawnWebGPUCache"),
+                    p("Library", "Application Support", "Claude", "Crashpad"),
                 ],
             },
             {
@@ -227,6 +246,9 @@ GREEN_DEFINITIONS = [
                     p("Library", "Application Support", "Cursor", "CachedData"),
                     p("Library", "Application Support", "Cursor", "Code Cache"),
                     p("Library", "Application Support", "Cursor", "GPUCache"),
+                    p("Library", "Application Support", "Cursor", "DawnGraphiteCache"),
+                    p("Library", "Application Support", "Cursor", "DawnWebGPUCache"),
+                    p("Library", "Application Support", "Cursor", "Crashpad"),
                 ],
             },
             {
@@ -239,6 +261,9 @@ GREEN_DEFINITIONS = [
                     p("Library", "Application Support", "Code", "CachedData"),
                     p("Library", "Application Support", "Code", "Code Cache"),
                     p("Library", "Application Support", "Code", "GPUCache"),
+                    p("Library", "Application Support", "Code", "DawnGraphiteCache"),
+                    p("Library", "Application Support", "Code", "DawnWebGPUCache"),
+                    p("Library", "Application Support", "Code", "Crashpad"),
                 ],
             },
             {
@@ -250,10 +275,14 @@ GREEN_DEFINITIONS = [
             },
             {
                 "id": "app_cocos",
-                "name": "Cocos Creator 运行日志",
-                "desc": "只清引擎历史日志文件，不影响任何游戏工程与插件",
+                "name": "Cocos Creator 运行日志与缓存",
+                "desc": "只清引擎历史日志与临时缓存，不影响任何游戏工程与插件",
                 "mode": "paths",
-                "paths": [p(".CocosCreator", "logs")],
+                "paths": [
+                    p(".CocosCreator", "logs"),
+                    p(".CocosDashboard", "logs"),
+                    p("Library", "Caches", "CocosCreator"),
+                ],
             },
             {
                 "id": "app_unity",
@@ -439,6 +468,8 @@ YELLOW_DEFINITIONS = [
             p("Library", "Application Support", "LarkShell"),
             p("Library", "Application Support", "Feishu"),
             p("Library", "Caches", "LarkShell"),
+            p("Library", "Caches", "Feishu"),
+            p("Library", "Caches", "com.electron.lark"),
         ],
     },
     {
@@ -448,8 +479,11 @@ YELLOW_DEFINITIONS = [
         "actionType": "open_app",
         "actionLabel": "打开微信清理",
         "appKey": "wechat",
-        "revealPath": p("Library", "Containers", "com.tencent.xinWeChat", "Data", "Library", "Application Support", "com.tencent.xinWeChat"),
+        "revealPath": p("Library", "Containers", "com.tencent.xinWeChat", "Data", "Documents", "xwechat_files"),
         "paths": [
+            # 微信 4.0 新版聊天与文件主目录
+            p("Library", "Containers", "com.tencent.xinWeChat", "Data", "Documents", "xwechat_files"),
+            # 微信 3.x 历史版本聊天与文件目录
             p("Library", "Containers", "com.tencent.xinWeChat", "Data", "Library", "Application Support", "com.tencent.xinWeChat"),
         ],
     },
@@ -463,6 +497,7 @@ YELLOW_DEFINITIONS = [
         "revealPath": p("Library", "Containers", "com.tencent.WeWorkMac", "Data", "Library", "Application Support", "WXWork"),
         "paths": [
             p("Library", "Containers", "com.tencent.WeWorkMac", "Data", "Library", "Application Support", "WXWork"),
+            p("Library", "Containers", "com.tencent.WeWorkMac", "Data", "Library", "Caches"),
         ],
     },
     {
@@ -483,14 +518,20 @@ YELLOW_DEFINITIONS = [
         "revealPath": p(".codex"),
         "paths": [
             p(".ollama"),
+            p("Library", "Caches", "ollama"),
             p(".cache", "huggingface"),
+            p("Library", "Caches", "ms-playwright"),
             p(".lmstudio"),
             p(".gemini"),
             p(".codex"),
             p(".claude"),
+            p(".cursor"),
+            p(".antigravity"),
+            p(".windsurf"),
             p("Library", "Application Support", "Claude"),
             p("Library", "Application Support", "Claude-3p"),
             p("Library", "Application Support", "Codex"),
+            p("Library", "Application Support", "CodexPromptAssistant"),
         ],
     },
     {
@@ -560,6 +601,9 @@ def is_safe_user_delete_target(target_path: str, advanced: bool = False) -> bool
         return False
     real = os.path.realpath(target_path)
     if real in PROTECTED_EXACT:
+        return False
+    # 严禁删除系统照片图库包及其内部任意文件
+    if ".photoslibrary" in real.lower().split(os.sep):
         return False
     for prefix in DELETE_FORBIDDEN_PREFIXES:
         if real == prefix or real.startswith(prefix + os.sep):
@@ -770,12 +814,63 @@ def scan_yellow_item(defn: dict) -> dict:
     }
 
 
+def check_macos_permissions() -> list:
+    """检测常见用户目录是否因 macOS TCC 隐私权限被拦截，避免静默返回 0 B 误导用户。"""
+    checks = [
+        ("桌面 (Desktop)", p("Desktop")),
+        ("下载 (Downloads)", p("Downloads")),
+        ("文稿 (Documents)", p("Documents")),
+        ("废纸篓 (.Trash)", p(".Trash")),
+        ("沙盒软件区 (微信等)", p("Library", "Containers")),
+    ]
+    blocked = []
+    for label, target in checks:
+        if not os.path.exists(target):
+            continue
+        try:
+            with os.scandir(target) as it:
+                next(it, None)
+        except PermissionError:
+            blocked.append({"label": label, "path": target})
+        except OSError:
+            continue
+    return blocked
+
+
+def list_external_volumes() -> list:
+    """只读列出当前已挂载的外接硬盘/分区（自动排除指向根卷 / 的系统快捷链接）。"""
+    vols_root = "/Volumes"
+    if not os.path.isdir(vols_root):
+        return []
+    volumes = []
+    try:
+        with os.scandir(vols_root) as it:
+            for entry in it:
+                if entry.name.startswith(".") or entry.is_symlink():
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    real = os.path.realpath(entry.path)
+                    if real == "/":
+                        continue
+                    volumes.append({"name": entry.name, "path": real})
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    volumes.sort(key=lambda x: x["name"].lower())
+    return volumes
+
+
 def run_full_scan() -> dict:
-    """并发扫描磁盘、APFS 快照、运行中进程、绿灯缓存与黄灯大户。"""
+    """并发扫描磁盘、APFS 快照、权限状态、运行中进程、绿灯缓存与黄灯大户。"""
     t0 = time.time()
     disk = get_disk_overview()
     running_procs = get_running_process_names()
     snapshots = get_local_snapshots()
+    perm_warnings = check_macos_permissions()
+    external_volumes = list_external_volumes()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         green_futures = [pool.submit(scan_green_item, d, running_procs) for d in GREEN_DEFINITIONS]
@@ -796,6 +891,8 @@ def run_full_scan() -> dict:
         "durationSec": round(time.time() - t0, 2),
         "home": HOME,
         "disk": disk,
+        "permissionWarnings": perm_warnings,
+        "externalVolumes": external_volumes,
         "apfsSnapshots": {
             "count": len(snapshots),
             "names": snapshots[:10],
@@ -810,13 +907,24 @@ def run_full_scan() -> dict:
     }
 
 
+def is_allowed_drill_path(real: str) -> bool:
+    """校验只读旭日图/Finder 透视允许访问的路径范围（主目录、应用程序与外接卷）。"""
+    return (
+        real == HOME
+        or real.startswith(HOME + os.sep)
+        or real == "/Applications"
+        or real.startswith("/Applications/")
+        or real == "/Volumes"
+        or real.startswith("/Volumes/")
+    )
+
+
 def drill_directory(target_dir: str) -> dict:
     """只读钻取查看指定目录下一级最大的前 16 个子项（供旭日图与列表渲染）。"""
     if not target_dir:
         target_dir = HOME
     real = os.path.realpath(os.path.expanduser(target_dir))
-    allowed = (real == HOME or real.startswith(HOME + os.sep) or real == "/Applications" or real.startswith("/Applications/"))
-    if not allowed or not os.path.isdir(real):
+    if not is_allowed_drill_path(real) or not os.path.isdir(real):
         return {"error": "路径不在可查看范围或目录不存在", "path": real, "entries": []}
 
     children = []
@@ -824,10 +932,20 @@ def drill_directory(target_dir: str) -> dict:
         with os.scandir(real) as it:
             for entry in it:
                 if entry.is_symlink():
+                    # /Volumes 下的系统根卷快捷链接直接跳过，其余主目录软链接仅在指向真实非循环目录时允许只读展示
+                    if real == "/Volumes":
+                        continue
+                    try:
+                        link_real = os.path.realpath(entry.path)
+                        if not os.path.exists(link_real) or real == link_real or real.startswith(link_real + os.sep):
+                            continue
+                        children.append((entry.name, link_real, os.path.isdir(link_real)))
+                    except OSError:
+                        continue
                     continue
                 children.append((entry.name, entry.path, entry.is_dir(follow_symlinks=False)))
     except PermissionError:
-        return {"error": "没有读取该目录的权限", "path": real, "entries": []}
+        return {"error": "没有读取该目录的权限（请在系统设置 → 隐私与安全性中为终端开启访问权限）", "path": real, "entries": []}
 
     def measure(item):
         name, fp, is_dir = item
@@ -859,7 +977,7 @@ def drill_directory(target_dir: str) -> dict:
     top_entries = measured[:16]
     other_bytes = sum(x["sizeBytes"] for x in measured[16:])
     total = sum(x["sizeBytes"] for x in measured)
-    parent = os.path.dirname(real) if real not in (HOME, "/Applications") else ""
+    parent = os.path.dirname(real) if real not in (HOME, "/Applications", "/Volumes") else ""
     return {
         "path": real,
         "parent": parent,
@@ -882,18 +1000,22 @@ def classify_file_ext(ext: str) -> str:
 
 
 def scan_large_files(min_mb: int = 100) -> dict:
-    """扫描用户日常目录中超过阈值的大文件（自动跳过代码仓库和 App 包内部）。"""
+    """扫描用户日常目录中超过阈值的大文件（自动跳过代码仓库、照片图库和 App 包内部）。"""
     t0 = time.time()
     min_bytes = max(10, min_mb) * 1024 * 1024
     now = time.time()
     found = []
-    skip_dirs = {".git", "node_modules", ".venv", "venv", "library", "temp", "build", "__pycache__"}
+    seen_paths = set()
+    # 只跳过确定属于依赖或环境的目录，避免误伤用户自建的 temp/local/build 普通目录
+    skip_dirs = {".git", "node_modules", ".venv", "venv", "Pods", "DerivedData", "__pycache__"}
 
     scan_roots = [
         ("下载目录", p("Downloads"), 4),
         ("影片", p("Movies"), 3),
         ("文稿", p("Documents"), 3),
         ("桌面", p("Desktop"), 3),
+        ("图片散落文件", p("Pictures"), 2),
+        ("主目录根文件", HOME, 0),
     ]
 
     for label, root_dir, max_depth in scan_roots:
@@ -902,8 +1024,8 @@ def scan_large_files(min_mb: int = 100) -> dict:
         base_depth = root_dir.rstrip(os.sep).count(os.sep)
         for cur_root, dirs, files in os.walk(root_dir):
             depth = cur_root.rstrip(os.sep).count(os.sep) - base_depth
-            # 如果当前目录是 git 仓库根目录（含 .git），跳过整个代码仓库防止误报业务资源
-            if ".git" in dirs:
+            # 只要包含 .git 目录或 .git 文件（兼容 worktree / submodule），即跳过整个代码仓库防止误报业务资源
+            if ".git" in dirs or ".git" in files:
                 dirs[:] = []
                 continue
             if depth >= max_depth:
@@ -914,18 +1036,22 @@ def scan_large_files(min_mb: int = 100) -> dict:
                     d for d in dirs
                     if d not in skip_dirs
                     and not d.startswith(".")
-                    and not d.endswith((".app", ".bundle", ".framework", ".photoslibrary", ".xcodeproj", ".xcworkspace"))
+                    and not d.lower().endswith((".app", ".bundle", ".framework", ".photoslibrary", ".musiclibrary", ".xcodeproj", ".xcworkspace"))
                 ]
 
             for name in files:
                 if name.startswith("."):
                     continue
                 fp = os.path.join(cur_root, name)
+                real_fp = os.path.realpath(fp)
+                if real_fp in seen_paths:
+                    continue
                 try:
                     st = os.lstat(fp)
                     if not os.path.isfile(fp) or os.path.islink(fp):
                         continue
                     if st.st_size >= min_bytes:
+                        seen_paths.add(real_fp)
                         _, ext = os.path.splitext(name)
                         age_days = max(0, int((now - st.st_mtime) / 86400))
                         found.append({
@@ -976,7 +1102,7 @@ def parse_human_size_to_bytes(num_str: str, unit: str) -> int:
     return int(val * mult)
 
 
-# 自动扫描 Git LFS 仓库时跳过的无关目录名（提速并避开系统/依赖目录）
+# 自动扫描 Git LFS 仓库时跳过的无关目录名（仅跳过确定的系统与依赖目录，不误伤个人命名）
 GIT_DISCOVER_SKIP_NAMES = {
     "Library",
     "Applications",
@@ -985,17 +1111,10 @@ GIT_DISCOVER_SKIP_NAMES = {
     "Pictures",
     "Public",
     "node_modules",
-    "library",
-    "temp",
-    "local",
-    "build",
-    "dist",
-    "out",
     "Pods",
     "DerivedData",
     "venv",
     "__pycache__",
-    "target",
     "vendor",
     "bower_components",
     "Cache",
@@ -1166,11 +1285,16 @@ def discover_git_lfs_repos(extra_roots=None) -> list:
                     if name.lower().endswith(GIT_DISCOVER_SKIP_SUFFIXES):
                         continue
                     try:
-                        if not entry.is_dir(follow_symlinks=False):
+                        # 顶层 2 层内允许安全跟进目录软链接（已通过 visited_dirs realpath 去重防止死循环）
+                        follow_link = depth <= 1 and entry.is_symlink()
+                        if not entry.is_dir(follow_symlinks=follow_link):
+                            continue
+                        next_path = os.path.realpath(entry.path) if follow_link else entry.path
+                        if follow_link and (next_path == "/" or next_path.startswith(("/System", "/Library", "/Applications"))):
                             continue
                     except OSError:
                         continue
-                    walk(entry.path, depth + 1, max_depth)
+                    walk(next_path, depth + 1, max_depth)
         except OSError:
             return
 
@@ -1179,6 +1303,7 @@ def discover_git_lfs_repos(extra_roots=None) -> list:
             # 主目录扫 4 层（覆盖 ~/repo、~/Desktop/工作/项目/repo 等），自定义目录扫 3 层
             walk(root, 0, 4 if os.path.realpath(root) == os.path.realpath(HOME) else 3)
 
+    DISCOVERED_LFS_REPOS.update(found)
     return found
 
 
@@ -1268,8 +1393,8 @@ def scan_git_lfs_repos() -> dict:
 
 
 def is_allowed_lfs_repo_path(real_path: str) -> bool:
-    """校验仓库路径位于当前用户主目录或用户显式添加的扫描根目录下。"""
-    if real_path.startswith(HOME + os.sep):
+    """校验仓库路径位于当前用户主目录、本次合法发现集合或用户显式添加的扫描根目录下。"""
+    if real_path.startswith(HOME + os.sep) or real_path in DISCOVERED_LFS_REPOS:
         return True
     for root in CUSTOM_LFS_ROOTS:
         real_root = os.path.realpath(root)
@@ -1810,7 +1935,7 @@ class SafeCleanHandler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/api/reveal":
             target = str(body.get("path", ""))
             real = os.path.realpath(os.path.expanduser(target)) if target else ""
-            if real and (real.startswith(HOME) or real.startswith("/Applications")) and os.path.exists(real):
+            if real and is_allowed_drill_path(real) and os.path.exists(real):
                 subprocess.Popen(["open", "-R", real])
                 self._send_json({"ok": True})
             else:

@@ -2244,7 +2244,10 @@
               ✅ 绝不删任何远端/本地分支 · 绝不提交推送 · 绝不影响其他同事和当前工作
             </div>
           </div>
-          <button class="btn btn-sm" id="wizRescanLfs">重新扫描仓库</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="wizAddLfsDir">+ 添加仓库目录</button>
+            <button class="btn btn-sm" id="wizRescanLfs">重新扫描仓库</button>
+          </div>
         </div>
         <div id="wizStep2Grid">
           <div style="color:var(--text-muted);font-size:13px;padding:16px 0;">等待扫描桌面与常见目录下的 Git LFS 仓库…</div>
@@ -2434,7 +2437,10 @@
               ✅ <strong>绝不影响当前工作</strong>：保留当前分支、最近 7 天活跃分支与未推送改动（以后切老分支会自动从远端重拉）
             </div>
           </div>
-          <button class="btn btn-primary" id="btnScanLfs">扫描 Git 仓库</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" id="btnAddLfsDir">+ 添加仓库目录</button>
+            <button class="btn btn-primary" id="btnScanLfs">扫描 Git 仓库</button>
+          </div>
         </div>
       </div>
 
@@ -3348,9 +3354,14 @@
         lfsData = await apiGet("/api/git-lfs/scan");
         selectedLfsRepos.clear();
         if (!lfsData.installed) {
-          document.getElementById("badgeLfs").textContent = "无";
-          statusEl.textContent = "当前电脑未安装 git-lfs，无需清理 Git LFS 历史缓存。";
-          listEl.innerHTML = `<div class="card" style="color:var(--text-muted);font-size:13px;">未检测到 git-lfs 命令（非 Git LFS 使用者可直接忽略此页）。</div>`;
+          document.getElementById("badgeLfs").textContent = lfsData.repos.length > 0 ? "缺插件" : "无";
+          if (lfsData.repos.length > 0) {
+            statusEl.textContent = `已找到 ${lfsData.repos.length} 个 Git LFS 仓库（.git/lfs 总占用 ${fmtBytes(lfsData.totalLfsBytes)}），但本机未检测到 git-lfs 命令，请安装 git-lfs（如 brew install git-lfs）后再执行瘦身。`;
+            renderGitLfsList();
+          } else {
+            statusEl.textContent = "未检测到 git-lfs 命令，且主目录下未发现 .git/lfs 仓库；若代码在外接硬盘或深层目录，可点右上角「+ 添加仓库目录」。";
+            listEl.innerHTML = `<div class="card" style="color:var(--text-muted);font-size:13px;">未检测到 git-lfs 命令（已自动检查 Homebrew、系统 PATH 与常见 Git 客户端目录）。</div>`;
+          }
           return;
         }
         document.getElementById("badgeLfs").textContent = fmtBytes(lfsData.totalPruneBytes);
@@ -3371,7 +3382,7 @@
       const listEl = document.getElementById("lfsList");
       listEl.innerHTML = "";
       if (!lfsData || lfsData.repos.length === 0) {
-        listEl.innerHTML = `<div class="card" style="color:var(--text-muted);font-size:13px;">在桌面与常见项目目录中未发现 Git LFS 仓库。</div>`;
+        listEl.innerHTML = `<div class="card" style="color:var(--text-muted);font-size:13px;">在主目录（~ 下 4 层内）未发现含 .git/lfs 的仓库。如果你的代码放在外接硬盘或更深层目录，点上方「+ 添加仓库目录」即可指定扫描。</div>`;
         return;
       }
       const maxSz = Math.max(1, ...lfsData.repos.map(r => r.pruneBytes));
@@ -3380,16 +3391,17 @@
         const card = document.createElement("div");
         card.className = "clean-item" + (checked ? " selected" : "");
         const barW = r.pruneBytes > 0 ? Math.max(4, (r.pruneBytes / maxSz) * 100) : 0;
+        const summaryLine = r.summary ? ` · ${escapeHtml(r.summary)}` : "";
         card.innerHTML = `
           <div class="clean-row">
-            <input type="checkbox" class="clean-check" ${checked ? "checked" : ""} ${r.pruneBytes <= 0 ? "disabled" : ""} />
+            <input type="checkbox" class="clean-check" ${checked ? "checked" : ""} ${r.pruneBytes <= 0 || !lfsData.installed ? "disabled" : ""} />
             <div>
               <div class="item-title">
                 📁 ${escapeHtml(r.name)}
                 <span class="tag tag-trash">当前分支：${escapeHtml(r.branch)}</span>
-                ${r.pruneCount > 0 ? `<span class="tag tag-safe">可清 ${r.pruneCount} 个旧素材</span>` : `<span class="tag tag-trash">无需清理</span>`}
+                ${r.pruneCount > 0 ? `<span class="tag tag-safe">可清 ${r.pruneCount} 个旧素材</span>` : `<span class="tag tag-trash">${lfsData.installed ? "无需清理" : "缺 git-lfs"}</span>`}
               </div>
-              <div class="item-desc" style="font-family:ui-monospace,Menlo,monospace;">${escapeHtml(r.path)} · .git/lfs 总占用 ${fmtBytes(r.lfsBytes)}</div>
+              <div class="item-desc" style="font-family:ui-monospace,Menlo,monospace;">${escapeHtml(r.path)} · .git/lfs 总占用 ${fmtBytes(r.lfsBytes)}${summaryLine}</div>
               <div class="bar-track"><div class="bar-fill" style="width:${barW}%"></div></div>
             </div>
             <div class="item-size num" style="color:${r.pruneBytes > 0 ? "#047857" : "var(--text-muted)"};">${fmtBytes(r.pruneBytes)}</div>
@@ -4015,7 +4027,21 @@
     document.getElementById("btnDrillReveal").addEventListener("click", () => {
       if (currentDrillPath) revealPath(currentDrillPath);
     });
+    async function pickCustomLfsDir(alsoUpdateWizard) {
+      try {
+        showToast("请在系统弹窗中选择存放 Git 仓库的文件夹…");
+        const res = await apiPost("/api/git-lfs/pick-dir", {});
+        if (res.cancelled) return;
+        showToast(`已添加扫描目录：${res.path}，正在重新扫描…`);
+        await loadGitLfs();
+        if (alsoUpdateWizard) renderWizardStep2();
+      } catch (err) {
+        showToast("添加目录失败：" + err.message);
+      }
+    }
+
     document.getElementById("btnScanLfs").addEventListener("click", loadGitLfs);
+    document.getElementById("btnAddLfsDir").addEventListener("click", () => pickCustomLfsDir(true));
     document.getElementById("btnLfsSelectAll").addEventListener("click", () => {
       if (!lfsData) return;
       selectedLfsRepos.clear();
@@ -4159,11 +4185,20 @@
       await loadGitLfs();
       clearInterval(wizScanTimer);
       const lfsBytes = (lfsData && lfsData.installed) ? lfsData.totalPruneBytes : 0;
-      if (!lfsData || !lfsData.installed || lfsData.repos.length === 0) {
-        setScanStageCard("Lfs", "done", "已完成 ✓", "0 B", "未检测到需要瘦身的 Git LFS 仓库");
-        document.getElementById("wizSub2").textContent = "无需瘦身";
+      if (!lfsData || (!lfsData.installed && lfsData.repos.length === 0)) {
+        setScanStageCard("Lfs", "done", "已完成 ✓", "0 B", "未发现 Git LFS 仓库（若在外接盘可在第 3 步手动添加目录）");
+        document.getElementById("wizSub2").textContent = "未发现仓库";
+      } else if (!lfsData.installed && lfsData.repos.length > 0) {
+        setScanStageCard("Lfs", "done", "缺 git-lfs", fmtBytes(lfsData.totalLfsBytes), `找到 ${lfsData.repos.length} 个仓库，但本机未装 git-lfs`);
+        document.getElementById("wizSub2").textContent = "未装 git-lfs";
+      } else if (lfsData.repos.length === 0) {
+        setScanStageCard("Lfs", "done", "已完成 ✓", "0 B", "主目录下未发现含 .git/lfs 的仓库（可手动添加目录）");
+        document.getElementById("wizSub2").textContent = "未发现仓库";
+      } else if (lfsBytes <= 0) {
+        setScanStageCard("Lfs", "done", "已完成 ✓", "0 B", `已扫 ${lfsData.repos.length} 个仓库（LFS 共 ${fmtBytes(lfsData.totalLfsBytes)}，均在 7 天保护期内）`);
+        document.getElementById("wizSub2").textContent = "已很干净";
       } else {
-        setScanStageCard("Lfs", "done", "已完成 ✓", fmtBytes(lfsBytes), `发现 ${lfsData.repos.length} 个仓库可安全回收历史素材`);
+        setScanStageCard("Lfs", "done", "已完成 ✓", fmtBytes(lfsBytes), `发现 ${lfsData.repos.length} 个仓库（共 ${fmtBytes(lfsData.totalLfsBytes)}）可安全瘦身`);
         document.getElementById("wizSub2").textContent = `可省 ${fmtBytes(lfsBytes)}`;
       }
 
@@ -4305,17 +4340,27 @@
     function renderWizardStep2() {
       const wrap = document.getElementById("wizStep2Grid");
       wrap.innerHTML = "";
-      if (!lfsData || !lfsData.installed || lfsData.repos.length === 0) {
-        wrap.innerHTML = `<div style="padding:18px;border-radius:12px;background:#f8fafc;color:var(--text-secondary);font-size:13.5px;">你的电脑未发现需要瘦身的 Git LFS 仓库，直接点击「跳过这一步 →」即可。</div>`;
-        document.getElementById("wizSub2").textContent = "无冗余仓库";
-        document.getElementById("wizStep2Summary").textContent = "无需处理 Git 仓库";
+      if (!lfsData || (!lfsData.installed && lfsData.repos.length === 0) || lfsData.repos.length === 0) {
+        wrap.innerHTML = `<div style="padding:18px;border-radius:12px;background:#f8fafc;color:var(--text-secondary);font-size:13.5px;">在主目录（~ 下 4 层内）未发现含 <code>.git/lfs</code> 的仓库。若你的项目放在外接硬盘或更深层目录，点击右上角 <strong>「+ 添加仓库目录」</strong> 即可指定扫描；否则点「跳过这一步 →」。</div>`;
+        document.getElementById("wizSub2").textContent = "未发现仓库";
+        document.getElementById("wizStep2Summary").textContent = "未发现 Git LFS 仓库";
+        document.getElementById("wizRun2").disabled = true;
+        return;
+      }
+
+      if (!lfsData.installed) {
+        const repoLines = lfsData.repos.map(r => `• ${escapeHtml(r.name)}（.git/lfs 占 ${fmtBytes(r.lfsBytes)}）`).join("<br />");
+        wrap.innerHTML = `<div style="padding:18px;border-radius:12px;background:var(--yellow-soft);color:#92400e;font-size:13px;line-height:1.7;">已找到 ${lfsData.repos.length} 个 Git LFS 仓库（共占 ${fmtBytes(lfsData.totalLfsBytes)}），但未检测到 <code>git-lfs</code> 命令。<br />请先在终端安装 <code>brew install git-lfs</code> 后再点「重新扫描仓库」：<br /><div style="margin-top:6px;font-family:ui-monospace,Menlo,monospace;font-size:12px;">${repoLines}</div></div>`;
+        document.getElementById("wizSub2").textContent = "未装 git-lfs";
+        document.getElementById("wizStep2Summary").textContent = "需要先安装 git-lfs";
         document.getElementById("wizRun2").disabled = true;
         return;
       }
 
       const prunable = lfsData.repos.filter(r => r.pruneBytes > 0);
       if (prunable.length === 0) {
-        wrap.innerHTML = `<div style="padding:18px;border-radius:12px;background:var(--green-soft);color:#065f46;font-size:13.5px;">✅ 全部 ${lfsData.repos.length} 个 Git 仓库都已经很干净，可以直接进入第 3 步！</div>`;
+        const repoLines = lfsData.repos.map(r => `• ${escapeHtml(r.name)}（分支 ${escapeHtml(r.branch)} · LFS 总占 ${fmtBytes(r.lfsBytes)} · ${escapeHtml(r.summary || "无需清理")}）`).join("<br />");
+        wrap.innerHTML = `<div style="padding:18px;border-radius:12px;background:var(--green-soft);color:#065f46;font-size:13px;line-height:1.7;">✅ 已扫描全部 ${lfsData.repos.length} 个 Git LFS 仓库（LFS 共占 ${fmtBytes(lfsData.totalLfsBytes)}），当前均无超过 7 天保护期的冗余历史素材，可以直接进入第 4 步！<div style="margin-top:8px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#166534;">${repoLines}</div></div>`;
         document.getElementById("wizSub2").textContent = wizardStats.step2Done ? `已省 ${fmtBytes(wizardStats.step2Freed)}` : "已很干净";
         document.getElementById("wizStep2Summary").textContent = "无需瘦身";
         document.getElementById("wizRun2").disabled = true;
@@ -4611,6 +4656,7 @@
     });
 
     document.getElementById("wizRescanLfs").addEventListener("click", loadWizardLfs);
+    document.getElementById("wizAddLfsDir").addEventListener("click", () => pickCustomLfsDir(true));
     document.getElementById("wizBack2").addEventListener("click", () => setWizardStep(1));
     document.getElementById("wizSkip2").addEventListener("click", () => {
       wizardStats.showFinalReport = false;

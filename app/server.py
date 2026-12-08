@@ -46,6 +46,8 @@ SESSION_TOKEN = secrets.token_urlsafe(24)
 
 # 本次会话移入废纸篓的可反悔记录（支持一键放回原处）
 TRASH_RECORDS = []
+# 本次会话用户手动指定的额外 Git 仓库扫描根目录（支持深层目录或外接硬盘）
+CUSTOM_LFS_ROOTS = []
 
 # 绝对禁止直接删除的顶层目录（允许删其内部具体子项，但绝不允许删这些目录本身）
 PROTECTED_EXACT = {
@@ -974,66 +976,222 @@ def parse_human_size_to_bytes(num_str: str, unit: str) -> int:
     return int(val * mult)
 
 
-def discover_git_lfs_repos() -> list:
-    """自动发现用户常用目录下的 Git LFS 仓库（深度最多 2 层，快速且不越界）。"""
-    search_roots = [
-        p("Desktop"),
-        p("Documents"),
-        p("Developer"),
-        p("Projects"),
-        p("Code"),
-        p("Workspace"),
-        p("work"),
-        p("dev"),
-        p("src"),
+# 自动扫描 Git LFS 仓库时跳过的无关目录名（提速并避开系统/依赖目录）
+GIT_DISCOVER_SKIP_NAMES = {
+    "Library",
+    "Applications",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "node_modules",
+    "library",
+    "temp",
+    "local",
+    "build",
+    "dist",
+    "out",
+    "Pods",
+    "DerivedData",
+    "venv",
+    "__pycache__",
+    "target",
+    "vendor",
+    "bower_components",
+    "Cache",
+    "Caches",
+}
+
+# 跳过这些扩展名的 macOS 目录包（内部不可能是独立项目仓库）
+GIT_DISCOVER_SKIP_SUFFIXES = (
+    ".app",
+    ".framework",
+    ".xcarchive",
+    ".xcodeproj",
+    ".xcworkspace",
+    ".photoslibrary",
+    ".musiclibrary",
+    ".bundle",
+    ".kext",
+    ".plugin",
+)
+
+
+def build_git_env() -> dict:
+    """构造完整的 Git / git-lfs 运行环境，避免非登录终端丢失 Homebrew 或 GUI 客户端 PATH。"""
+    env = os.environ.copy()
+    extra_dirs = [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/opt/local/bin",
+        os.path.join(HOME, ".local", "bin"),
+        os.path.join(HOME, "bin"),
+        os.path.join(HOME, ".nix-profile", "bin"),
+        "/usr/local/git/bin",
+        "/Library/Developer/CommandLineTools/usr/bin",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin",
+        # 常见 macOS Git GUI 客户端内置 git-lfs 路径
+        "/Applications/Fork.app/Contents/Resources/git-instance/bin",
+        "/Applications/Sourcetree.app/Contents/Resources/git_local/libexec/git-core",
+        "/Applications/Sourcetree.app/Contents/Resources/git_local/bin",
+        "/Applications/GitHub Desktop.app/Contents/Resources/app/git/libexec/git-core",
+        "/Applications/Tower.app/Contents/Resources/git/libexec/git-core",
+        "/Applications/GitKraken.app/Contents/Resources/app.asar.unpacked/node_modules/dugite/git/libexec/git-core",
     ]
-    found = []
+    current_parts = [x for x in env.get("PATH", "").split(os.pathsep) if x]
+    merged = []
     seen = set()
+    for d in extra_dirs + current_parts:
+        if d and d not in seen and os.path.isdir(d):
+            seen.add(d)
+            merged.append(d)
+    env["PATH"] = os.pathsep.join(merged)
+    # 固定英文输出避免中文/日文 locale 影响正则解析，并禁止交互式鉴权卡死
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
 
-    def check_repo(candidate: str):
-        real = os.path.realpath(candidate)
-        if real in seen:
-            return
-        if os.path.isdir(os.path.join(real, ".git", "lfs")):
-            seen.add(real)
-            found.append(real)
 
-    for root in search_roots:
-        if not os.path.isdir(root):
-            continue
-        check_repo(root)
+def find_git_lfs_bin(env: dict) -> str:
+    """在增强后的 PATH 中定位 git-lfs 可执行文件路径。"""
+    found = shutil.which("git-lfs", path=env.get("PATH", ""))
+    if found:
+        return found
+    try:
+        proc = subprocess.run(
+            ["git", "lfs", "version"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            return "git lfs"
+    except Exception:
+        pass
+    return ""
+
+
+def resolve_git_lfs_dir(repo_dir: str) -> str:
+    """解析仓库对应的 .git/lfs 真实目录（兼容普通仓库与 .git 文件形式的 worktree/submodule）。"""
+    dot_git = os.path.join(repo_dir, ".git")
+    if os.path.isdir(dot_git):
+        lfs_dir = os.path.join(dot_git, "lfs")
+        return lfs_dir if os.path.isdir(lfs_dir) else ""
+    if os.path.isfile(dot_git):
         try:
-            with os.scandir(root) as it1:
-                for e1 in it1:
-                    if not e1.is_dir(follow_symlinks=False) or e1.name.startswith("."):
+            with open(dot_git, "r", encoding="utf-8", errors="ignore") as f:
+                first_line = f.readline().strip()
+            if first_line.lower().startswith("gitdir:"):
+                raw_target = first_line.split(":", 1)[1].strip()
+                git_dir = raw_target if os.path.isabs(raw_target) else os.path.normpath(os.path.join(repo_dir, raw_target))
+                lfs_dir = os.path.join(git_dir, "lfs")
+                if os.path.isdir(lfs_dir):
+                    return lfs_dir
+                # worktree 的 lfs 共享在主仓库 commondir 下
+                commondir_file = os.path.join(git_dir, "commondir")
+                if os.path.isfile(commondir_file):
+                    with open(commondir_file, "r", encoding="utf-8", errors="ignore") as cf:
+                        cd = cf.readline().strip()
+                    common_path = cd if os.path.isabs(cd) else os.path.normpath(os.path.join(git_dir, cd))
+                    common_lfs = os.path.join(common_path, "lfs")
+                    if os.path.isdir(common_lfs):
+                        return common_lfs
+        except OSError:
+            return ""
+    return ""
+
+
+def discover_git_lfs_repos(extra_roots=None) -> list:
+    """自动发现主目录下及用户自定义目录中的 Git LFS 仓库（最多 4 层，智能跳过无关大目录）。"""
+    search_roots = [HOME]
+    for r in (CUSTOM_LFS_ROOTS + list(extra_roots or [])):
+        if r and os.path.isdir(r):
+            search_roots.append(os.path.realpath(os.path.expanduser(r)))
+
+    found = []
+    seen_lfs = set()
+    visited_dirs = set()
+    dir_count = 0
+    max_dirs = 15000
+    deadline = time.time() + 6.0
+
+    def try_record_repo(candidate: str) -> bool:
+        """若 candidate 是 Git 仓库则返回 True；含有效 .git/lfs 时记录去重。"""
+        real = os.path.realpath(candidate)
+        dot_git = os.path.join(real, ".git")
+        if not os.path.exists(dot_git):
+            return False
+        lfs_dir = resolve_git_lfs_dir(real)
+        if lfs_dir:
+            real_lfs = os.path.realpath(lfs_dir)
+            if real_lfs not in seen_lfs:
+                seen_lfs.add(real_lfs)
+                found.append(real)
+        return True
+
+    def walk(cur_dir: str, depth: int, max_depth: int):
+        nonlocal dir_count
+        if depth > max_depth or dir_count >= max_dirs or time.time() > deadline:
+            return
+        real_cur = os.path.realpath(cur_dir)
+        if real_cur in visited_dirs:
+            return
+        visited_dirs.add(real_cur)
+        dir_count += 1
+
+        if try_record_repo(real_cur):
+            # 命中仓库后不再深入内部，仅额外看一层子模块目录（若有 .gitmodules）
+            if os.path.isfile(os.path.join(real_cur, ".gitmodules")):
+                try:
+                    with os.scandir(real_cur) as sub_it:
+                        for se in sub_it:
+                            if se.is_dir(follow_symlinks=False) and not se.name.startswith("."):
+                                try_record_repo(se.path)
+                except OSError:
+                    pass
+            return
+
+        if depth == max_depth:
+            return
+
+        try:
+            with os.scandir(real_cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith(".") or name in GIT_DISCOVER_SKIP_NAMES:
                         continue
-                    if os.path.isdir(os.path.join(e1.path, ".git")):
-                        check_repo(e1.path)
+                    if name.lower().endswith(GIT_DISCOVER_SKIP_SUFFIXES):
                         continue
-                    # 向下再看一层（如 ~/Desktop/工作/某仓库）
                     try:
-                        with os.scandir(e1.path) as it2:
-                            for e2 in it2:
-                                if e2.is_dir(follow_symlinks=False) and not e2.name.startswith("."):
-                                    if os.path.isdir(os.path.join(e2.path, ".git")):
-                                        check_repo(e2.path)
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
                     except OSError:
                         continue
+                    walk(entry.path, depth + 1, max_depth)
         except OSError:
-            continue
+            return
+
+    for root in search_roots:
+        if os.path.isdir(root):
+            # 主目录扫 4 层（覆盖 ~/repo、~/Desktop/工作/项目/repo 等），自定义目录扫 3 层
+            walk(root, 0, 4 if os.path.realpath(root) == os.path.realpath(HOME) else 3)
 
     return found
 
 
-def scan_single_lfs_repo(repo_path: str) -> dict:
+def scan_single_lfs_repo(repo_path: str, git_env: dict, has_lfs_cli: bool) -> dict:
     """只读检查单个 Git LFS 仓库的当前占用与可安全释放量（--dry-run）。"""
-    lfs_dir = os.path.join(repo_path, ".git", "lfs")
+    lfs_dir = resolve_git_lfs_dir(repo_path) or os.path.join(repo_path, ".git", "lfs")
     lfs_bytes = dir_size_bytes(lfs_dir)
     branch = ""
     try:
         branch = subprocess.check_output(
-            ["git", "-C", repo_path, "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "-c", "safe.directory=*", "-C", repo_path, "rev-parse", "--abbrev-ref", "HEAD"],
             stderr=subprocess.DEVNULL,
+            env=git_env,
             timeout=5,
         ).decode("utf-8", errors="ignore").strip()
     except Exception:
@@ -1042,29 +1200,37 @@ def scan_single_lfs_repo(repo_path: str) -> dict:
     prune_count = 0
     prune_bytes = 0
     raw_summary = ""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", repo_path, "lfs", "prune", "--dry-run"],
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        # 典型输出：prune: 3921 files would be pruned (5.2 GB), done.
-        m = re.search(r"(\d+)\s+files?\s+would\s+be\s+pruned\s*\(([\d.]+)\s*([A-Za-z]+)\)", out)
-        if m:
-            prune_count = int(m.group(1))
-            prune_bytes = parse_human_size_to_bytes(m.group(2), m.group(3))
-            raw_summary = m.group(0)
-        elif "0 files would be pruned" in out or "nothing to prune" in out.lower():
-            raw_summary = "当前无冗余历史素材"
-        else:
-            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
-            raw_summary = lines[-1] if lines else ""
-    except subprocess.TimeoutExpired:
-        raw_summary = "扫描超时（仓库较大，可单独重试）"
-    except Exception as e:
-        raw_summary = f"检查失败：{e}"
+    if not has_lfs_cli:
+        raw_summary = "未检测到 git-lfs 命令，请安装 git-lfs 后再执行瘦身"
+    else:
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "safe.directory=*", "-C", repo_path, "lfs", "prune", "--dry-run"],
+                capture_output=True,
+                text=True,
+                env=git_env,
+                timeout=90,
+            )
+            # 大仓库进度条可能输出数 MB，只取末尾 8KB 解析汇总即可
+            out = ((proc.stdout or "")[-8192:] + "\n" + (proc.stderr or "")[-8192:])
+            # 典型输出：prune: 3,921 files would be pruned (5.2 GB), done.
+            m = re.search(r"([\d,]+)\s+files?\s+would\s+be\s+pruned\s*\(([\d.,]+)\s*([A-Za-z]+)\)", out)
+            if proc.returncode != 0:
+                lines = [ln.strip() for ln in re.split(r"[\r\n]+", out) if ln.strip()]
+                raw_summary = "检查异常：" + (lines[-1][-120:] if lines else f"退出码 {proc.returncode}")
+            elif m:
+                prune_count = int(m.group(1).replace(",", ""))
+                prune_bytes = parse_human_size_to_bytes(m.group(2).replace(",", ""), m.group(3))
+                raw_summary = m.group(0)
+            elif "0 files would be pruned" in out or "nothing to prune" in out.lower() or "retained, done" in out.lower():
+                raw_summary = "当前无超过 7 天可回收旧素材（最近活跃分支素材已保留）"
+            else:
+                lines = [ln.strip() for ln in re.split(r"[\r\n]+", out) if ln.strip()]
+                raw_summary = lines[-1][-120:] if lines else "当前无冗余历史素材"
+        except subprocess.TimeoutExpired:
+            raw_summary = "扫描超时（仓库较大，可单独重试）"
+        except Exception as e:
+            raw_summary = f"检查失败：{e}"
 
     return {
         "name": os.path.basename(repo_path),
@@ -1080,30 +1246,20 @@ def scan_single_lfs_repo(repo_path: str) -> dict:
 def scan_git_lfs_repos() -> dict:
     """并发只读扫描本机所有 Git LFS 仓库的历史素材缓存。"""
     t0 = time.time()
-    has_lfs_cli = shutil.which("git-lfs") is not None
-    if not has_lfs_cli:
-        try:
-            proc = subprocess.run(["git", "lfs", "version"], capture_output=True, timeout=5)
-            has_lfs_cli = proc.returncode == 0
-        except Exception:
-            has_lfs_cli = False
+    git_env = build_git_env()
+    lfs_bin = find_git_lfs_bin(git_env)
+    has_lfs_cli = bool(lfs_bin)
 
-    if not has_lfs_cli:
-        return {
-            "installed": False,
-            "durationSec": round(time.time() - t0, 2),
-            "totalLfsBytes": 0,
-            "totalPruneBytes": 0,
-            "repos": [],
-        }
-
+    # 即使暂未检测到 git-lfs，也依然发现仓库目录并统计 .git/lfs 体积，方便向用户清晰提示
     repo_paths = discover_git_lfs_repos()
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        repos = list(pool.map(scan_single_lfs_repo, repo_paths))
+        repos = list(pool.map(lambda rp: scan_single_lfs_repo(rp, git_env, has_lfs_cli), repo_paths))
 
     repos.sort(key=lambda x: (x["pruneBytes"], x["lfsBytes"]), reverse=True)
     return {
-        "installed": True,
+        "installed": has_lfs_cli,
+        "gitLfsPath": lfs_bin,
+        "customRoots": list(CUSTOM_LFS_ROOTS),
         "durationSec": round(time.time() - t0, 2),
         "totalLfsBytes": sum(r["lfsBytes"] for r in repos),
         "totalPruneBytes": sum(r["pruneBytes"] for r in repos),
@@ -1111,33 +1267,45 @@ def scan_git_lfs_repos() -> dict:
     }
 
 
+def is_allowed_lfs_repo_path(real_path: str) -> bool:
+    """校验仓库路径位于当前用户主目录或用户显式添加的扫描根目录下。"""
+    if real_path.startswith(HOME + os.sep):
+        return True
+    for root in CUSTOM_LFS_ROOTS:
+        real_root = os.path.realpath(root)
+        if real_path == real_root or real_path.startswith(real_root + os.sep):
+            return True
+    return False
+
+
 def prune_git_lfs_repos(repo_paths: list, dry_run: bool) -> dict:
     """对选中的 Git LFS 仓库执行纯本地 git lfs prune（不删分支、不提交不推送）。"""
     before_disk = get_disk_overview()
+    git_env = build_git_env()
     results = []
     total_freed = 0
 
     for rp in repo_paths:
         real = os.path.realpath(str(rp)) if rp else ""
-        lfs_dir = os.path.join(real, ".git", "lfs")
-        if not real.startswith(HOME + os.sep) or not os.path.isdir(lfs_dir):
+        lfs_dir = resolve_git_lfs_dir(real) if real else ""
+        if not real or not is_allowed_lfs_repo_path(real) or not lfs_dir:
             results.append({
                 "name": os.path.basename(real) or str(rp),
                 "path": real,
                 "status": "blocked",
                 "freedBytes": 0,
-                "message": "护栏拦截：不是本用户目录下的有效 Git LFS 仓库",
+                "message": "护栏拦截：不是允许范围内的有效 Git LFS 仓库",
             })
             continue
 
         before_bytes = dir_size_bytes(lfs_dir)
-        cmd = ["git", "-C", real, "lfs", "prune"]
+        cmd = ["git", "-c", "safe.directory=*", "-C", real, "lfs", "prune"]
         if dry_run:
             cmd.append("--dry-run")
 
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            proc = subprocess.run(cmd, capture_output=True, text=True, env=git_env, timeout=180)
+            out = (proc.stdout or "")[-8192:] + "\n" + (proc.stderr or "")[-8192:]
             if proc.returncode != 0:
                 results.append({
                     "name": os.path.basename(real),
@@ -1149,8 +1317,8 @@ def prune_git_lfs_repos(repo_paths: list, dry_run: bool) -> dict:
                 continue
 
             if dry_run:
-                m = re.search(r"(\d+)\s+files?\s+would\s+be\s+pruned\s*\(([\d.]+)\s*([A-Za-z]+)\)", out)
-                est = parse_human_size_to_bytes(m.group(2), m.group(3)) if m else 0
+                m = re.search(r"([\d,]+)\s+files?\s+would\s+be\s+pruned\s*\(([\d.,]+)\s*([A-Za-z]+)\)", out)
+                est = parse_human_size_to_bytes(m.group(2).replace(",", ""), m.group(3)) if m else 0
                 total_freed += est
                 results.append({
                     "name": os.path.basename(real),
@@ -1585,6 +1753,33 @@ class SafeCleanHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"error": "repos 必须是数组"}, status=400)
                 return
             self._send_json(prune_git_lfs_repos(repos, dry_run))
+            return
+
+        if parsed.path == "/api/git-lfs/pick-dir":
+            # 呼出 macOS 原生选文件夹弹窗，支持将任意深层目录或外接硬盘目录加入 Git LFS 扫描范围
+            try:
+                proc = subprocess.run(
+                    [
+                        "osascript",
+                        "-e",
+                        'POSIX path of (choose folder with prompt "请选择存放 Git 仓库的文件夹")',
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if proc.returncode != 0:
+                    self._send_json({"cancelled": True, "customRoots": list(CUSTOM_LFS_ROOTS)})
+                    return
+                picked = os.path.realpath(proc.stdout.strip().rstrip("/"))
+                if not picked or not os.path.isdir(picked):
+                    self._send_json({"error": "所选目录无效"}, status=400)
+                    return
+                if picked not in CUSTOM_LFS_ROOTS:
+                    CUSTOM_LFS_ROOTS.append(picked)
+                self._send_json({"cancelled": False, "path": picked, "customRoots": list(CUSTOM_LFS_ROOTS)})
+            except Exception as e:
+                self._send_json({"error": f"无法打开目录选择框：{e}"}, status=500)
             return
 
         if parsed.path == "/api/restore":

@@ -31,6 +31,7 @@ HOME = str(Path.home().resolve())
 LOG_FILE = os.path.join(HOME, ".safe-clean.log")
 LOG_RETENTION_DAYS = 7
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.dirname(APP_DIR)
 ASSETS_DIR = os.path.join(APP_DIR, "assets")
 # 允许通过 /assets/ 访问的静态资源白名单与对应 MIME 类型（防路径穿越）
 ALLOWED_ASSETS = {
@@ -42,7 +43,14 @@ ALLOWED_ASSETS = {
     "spine-webgl.js": "application/javascript; charset=utf-8",
 }
 INDEX_HTML_PATH = os.path.join(APP_DIR, "index.html")
-SESSION_TOKEN = secrets.token_urlsafe(24)
+# 支持原地热重启时通过环境变量复用同一次会话令牌（避免命令行暴露 token）
+SESSION_TOKEN = os.environ.get("SAFECLEAN_SESSION_TOKEN") or secrets.token_urlsafe(24)
+# 本次服务进程唯一启动标识（用于热重启后前端精确确认新进程已接管端口）
+BOOT_ID = secrets.token_hex(6)
+# 记录当前运行中的 HTTP 服务端口与自动重启标志
+CURRENT_SERVER_PORT = 0
+RESTART_REQUESTED = False
+UPDATE_LOCK = threading.Lock()
 
 # 本次会话移入废纸篓的可反悔记录（支持一键放回原处）
 TRASH_RECORDS = []
@@ -1483,6 +1491,135 @@ def prune_git_lfs_repos(repo_paths: list, dry_run: bool) -> dict:
     }
 
 
+def check_and_auto_update(auto_pull: bool = True, timeout_sec: float = 6.0) -> dict:
+    """检查工具自身所在 Git 仓库是否有远端更新；工作区干净时自动快进拉取，绝不覆盖本地改动。"""
+    if not os.path.exists(os.path.join(REPO_DIR, ".git")):
+        return {"status": "not_git", "autoUpdated": False, "message": "当前目录非 Git 仓库，跳过自动更新"}
+
+    with UPDATE_LOCK:
+        git_env = build_git_env()
+
+        def run_git(args: list, timeout: float = 5.0):
+            return subprocess.run(
+                ["git", "-c", "safe.directory=*", "-C", REPO_DIR] + args,
+                capture_output=True,
+                text=True,
+                env=git_env,
+                timeout=timeout,
+            )
+
+        try:
+            # 确认存在 origin 远端与当前分支
+            remote_proc = run_git(["remote", "get-url", "origin"], timeout=3.0)
+            if remote_proc.returncode != 0 or not remote_proc.stdout.strip():
+                return {"status": "no_remote", "autoUpdated": False, "message": "未配置 origin 远端"}
+
+            br_proc = run_git(["rev-parse", "--abbrev-ref", "HEAD"], timeout=3.0)
+            branch = br_proc.stdout.strip() if br_proc.returncode == 0 else ""
+            if not branch or branch == "HEAD":
+                return {"status": "detached", "autoUpdated": False, "message": "当前处于游离提交状态，跳过自动更新"}
+
+            cur_sha_proc = run_git(["rev-parse", "--short", "HEAD"], timeout=3.0)
+            old_sha = cur_sha_proc.stdout.strip() if cur_sha_proc.returncode == 0 else ""
+
+            # 拉取远端最新引用（设置短超时避免离线或网络慢卡顿）
+            fetch_proc = run_git(
+                ["-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={max(3, int(timeout_sec))}", "fetch", "--quiet", "origin", branch],
+                timeout=timeout_sec,
+            )
+            if fetch_proc.returncode != 0:
+                return {
+                    "status": "offline",
+                    "autoUpdated": False,
+                    "currentSha": old_sha,
+                    "message": "暂无法连接 Git 远端（离线继续使用本地版本）",
+                }
+
+            remote_ref = f"origin/{branch}"
+            cnt_proc = run_git(["rev-list", "--count", f"HEAD..{remote_ref}"], timeout=3.0)
+            behind = int(cnt_proc.stdout.strip()) if cnt_proc.returncode == 0 and cnt_proc.stdout.strip().isdigit() else 0
+            if behind <= 0:
+                return {
+                    "status": "up_to_date",
+                    "autoUpdated": False,
+                    "currentSha": old_sha,
+                    "branch": branch,
+                    "message": f"当前已是最新版本 ({old_sha})",
+                }
+
+            msg_proc = run_git(["log", "-1", "--pretty=%s", remote_ref], timeout=3.0)
+            latest_msg = msg_proc.stdout.strip() if msg_proc.returncode == 0 else ""
+
+            # 检查已跟踪文件是否有本地未提交修改，保护用户改动不被覆盖
+            dirty_proc = run_git(["status", "--porcelain", "--untracked-files=no"], timeout=3.0)
+            if dirty_proc.returncode == 0 and dirty_proc.stdout.strip():
+                return {
+                    "status": "dirty_behind",
+                    "autoUpdated": False,
+                    "behind": behind,
+                    "currentSha": old_sha,
+                    "latestMsg": latest_msg,
+                    "message": f"发现 {behind} 个新版本提交，但本地有未提交修改，已跳过自动覆盖",
+                }
+
+            diff_proc = run_git(["diff", "--name-only", f"HEAD..{remote_ref}"], timeout=3.0)
+            changed_files = [ln.strip() for ln in diff_proc.stdout.splitlines() if ln.strip()] if diff_proc.returncode == 0 else []
+            need_restart = any(f == "app/server.py" for f in changed_files)
+
+            if not auto_pull:
+                return {
+                    "status": "available",
+                    "autoUpdated": False,
+                    "behind": behind,
+                    "currentSha": old_sha,
+                    "latestMsg": latest_msg,
+                    "needRestart": need_restart,
+                    "changedFiles": changed_files,
+                }
+
+            # 仅允许安全快进合并（--ff-only），绝不产生冲突标记
+            pull_proc = run_git(["pull", "--ff-only", "--quiet", "origin", branch], timeout=max(10.0, timeout_sec * 2))
+            if pull_proc.returncode != 0:
+                return {
+                    "status": "pull_failed",
+                    "autoUpdated": False,
+                    "behind": behind,
+                    "currentSha": old_sha,
+                    "latestMsg": latest_msg,
+                    "message": "发现新版本但无法自动快进合并，请手动 git pull 更新",
+                }
+
+            # 拉取后恢复启动脚本可执行权限
+            for rel in ("双击开始清理.command", os.path.join("app", "server.py"), os.path.join("app", "cli_fallback.command")):
+                fp = os.path.join(REPO_DIR, rel)
+                if os.path.isfile(fp):
+                    try:
+                        os.chmod(fp, 0o755)
+                    except OSError:
+                        pass
+
+            new_sha_proc = run_git(["rev-parse", "--short", "HEAD"], timeout=3.0)
+            new_sha = new_sha_proc.stdout.strip() if new_sha_proc.returncode == 0 else ""
+            append_log(f"AUTO_UPDATE {old_sha} -> {new_sha} ({behind} commits) | {latest_msg}")
+            return {
+                "status": "updated",
+                "autoUpdated": True,
+                "behind": behind,
+                "oldSha": old_sha,
+                "newSha": new_sha,
+                "currentSha": new_sha,
+                "branch": branch,
+                "latestMsg": latest_msg,
+                "needRestart": need_restart,
+                "changedFiles": changed_files,
+                "message": f"已自动拉取最新版本（{old_sha} → {new_sha}，新增 {behind} 个更新）",
+            }
+        except subprocess.TimeoutExpired:
+            return {"status": "offline", "autoUpdated": False, "message": "检查更新超时，已直接离线使用本地版本"}
+        except Exception as e:
+            return {"status": "error", "autoUpdated": False, "message": f"检查更新跳过：{e}"}
+
+
 def append_log(message: str) -> None:
     """追加清理记录到用户操作日志。"""
     try:
@@ -1833,6 +1970,16 @@ class SafeCleanHandler(http.server.BaseHTTPRequestHandler):
             self._send_json({"logFile": LOG_FILE, "lines": read_recent_logs()})
             return
 
+        if parsed.path == "/api/ping":
+            self._send_json({"ok": True, "bootId": BOOT_ID, "version": VERSION})
+            return
+
+        if parsed.path == "/api/update/check":
+            qs = urllib.parse.parse_qs(parsed.query)
+            auto_pull = qs.get("autoPull", ["1"])[0] != "0"
+            self._send_json(check_and_auto_update(auto_pull=auto_pull, timeout_sec=6.0))
+            return
+
         self._send_json({"error": "Not found"}, status=404)
 
     def do_POST(self):
@@ -1942,6 +2089,14 @@ class SafeCleanHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"error": "路径不存在或无权限"}, status=400)
             return
 
+        if parsed.path == "/api/update/restart":
+            global RESTART_REQUESTED
+            RESTART_REQUESTED = True
+            self._send_json({"ok": True, "port": CURRENT_SERVER_PORT, "oldBootId": BOOT_ID})
+            # 稍等 0.15s 确保响应完整送达浏览器，再关闭监听执行原地热重启
+            threading.Timer(0.15, self.server.shutdown).start()
+            return
+
         if parsed.path == "/api/shutdown":
             self._send_json({"ok": True})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -1951,6 +2106,15 @@ class SafeCleanHandler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    global CURRENT_SERVER_PORT
+    if "--auto-update-only" in sys.argv:
+        res = check_and_auto_update(auto_pull=True, timeout_sec=5.0)
+        if res.get("status") == "updated":
+            print(f"✨ {res.get('message')}：{res.get('latestMsg', '')}")
+        elif res.get("status") == "dirty_behind":
+            print(f"⚠️ {res.get('message')}")
+        return
+
     no_open = "--no-open" in sys.argv
     port = 0
     for arg in sys.argv[1:]:
@@ -1959,6 +2123,7 @@ def main():
 
     server = ReusableTCPServer(("127.0.0.1", port), SafeCleanHandler)
     actual_port = server.server_address[1]
+    CURRENT_SERVER_PORT = actual_port
     url = f"http://127.0.0.1:{actual_port}/?token={SESSION_TOKEN}"
 
     print("========================================================")
@@ -1979,7 +2144,15 @@ def main():
         pass
     finally:
         server.server_close()
-        print("\n服务已安全退出。")
+
+    if RESTART_REQUESTED:
+        print("\n正在加载新版本并原地无缝重启服务...")
+        sys.stdout.flush()
+        os.environ["SAFECLEAN_SESSION_TOKEN"] = SESSION_TOKEN
+        restart_args = [sys.executable, "-B", os.path.abspath(__file__), "--no-open", f"--port={actual_port}"]
+        os.execv(sys.executable, restart_args)
+
+    print("\n服务已安全退出。")
 
 
 if __name__ == "__main__":

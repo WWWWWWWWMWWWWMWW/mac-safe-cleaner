@@ -2084,7 +2084,10 @@
         <strong>省心保护已开启</strong><br />
         只清可重建缓存；大文件仅移入废纸篓可撤回，绝不误删微信/飞书/代码。
       </div>
-      <button class="btn btn-danger btn-sm" id="btnShutdown">退出工具</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="btn btn-sm" id="btnCheckUpdate" title="检查 Git 远端是否有新版本并自动拉取">检查更新</button>
+        <button class="btn btn-danger btn-sm" id="btnShutdown">退出工具</button>
+      </div>
     </div>
   </aside>
 
@@ -2102,6 +2105,15 @@
         <button class="btn" id="btnRescan">重新扫描</button>
       </div>
     </header>
+
+    <!-- Git 自动更新提示条（检测到新版本并已自动拉取，或发现本地有改动时显示） -->
+    <div class="health-banner health-healthy" id="updateBanner" style="display:none;margin-bottom:16px;">
+      <div id="updateBannerText" style="line-height:1.6;"></div>
+      <div style="display:flex;gap:8px;flex-shrink:0;">
+        <button class="btn btn-sm" id="btnHideUpdateBanner">稍后</button>
+        <button class="btn btn-sm btn-primary" id="btnApplyUpdate">立即刷新生效</button>
+      </div>
+    </div>
 
     <!-- macOS 隐私权限受限提醒（检测到桌面/下载/废纸篓/微信目录被系统拦截时自动显示） -->
     <div class="health-banner health-warning" id="permBanner" style="display:none;margin-bottom:16px;">
@@ -2771,7 +2783,7 @@
         if (!res.ok) throw new Error("请求失败：" + res.status);
         return await res.json();
       } catch (err) {
-        if (err instanceof TypeError) document.getElementById("disconnectMask").classList.add("open");
+        if (err instanceof TypeError && !window.__restarting) document.getElementById("disconnectMask").classList.add("open");
         throw err;
       }
     }
@@ -2786,7 +2798,7 @@
         if (!res.ok) throw new Error("请求失败：" + res.status);
         return await res.json();
       } catch (err) {
-        if (err instanceof TypeError) document.getElementById("disconnectMask").classList.add("open");
+        if (err instanceof TypeError && !window.__restarting) document.getElementById("disconnectMask").classList.add("open");
         throw err;
       }
     }
@@ -5091,6 +5103,113 @@
 
       init();
       return { setMood, poke, showBubble };
+    })();
+
+    // =========================================================================
+    // 自动检测 Git 远端更新与热重启生效（不阻塞首屏扫描、断网安静跳过）
+    // =========================================================================
+    (function initAutoUpdater() {
+      const banner = document.getElementById("updateBanner");
+      const textEl = document.getElementById("updateBannerText");
+      const applyBtn = document.getElementById("btnApplyUpdate");
+      const hideBtn = document.getElementById("btnHideUpdateBanner");
+      const checkBtn = document.getElementById("btnCheckUpdate");
+      let pendingNeedRestart = false;
+
+      async function waitServerReadyAndReload(oldBootId) {
+        const targetUrl = "/?token=" + encodeURIComponent(TOKEN);
+        const deadline = Date.now() + 12000;
+        while (Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 260));
+          try {
+            const resp = await fetch("/api/ping", {
+              headers: { "X-SafeClean-Token": TOKEN },
+              cache: "no-store",
+            });
+            if (resp.ok) {
+              const info = await resp.json();
+              // 确认已切换到全新的重启后进程再刷新页面，避免读到尚未退出的旧进程
+              if (!oldBootId || (info && info.bootId && info.bootId !== oldBootId)) {
+                window.location.replace(targetUrl);
+                return;
+              }
+            }
+          } catch (_) {
+            // 等待原地热重启监听恢复
+          }
+        }
+        window.location.replace(targetUrl);
+      }
+
+      async function checkAutoUpdate(silent) {
+        if (checkBtn && !silent) {
+          checkBtn.disabled = true;
+          checkBtn.textContent = "检查中…";
+        }
+        try {
+          const res = await apiGet("/api/update/check?autoPull=1");
+          if (res.status === "updated" && res.autoUpdated) {
+            pendingNeedRestart = Boolean(res.needRestart);
+            const title = pendingNeedRestart ? "已自动拉取新版本（含服务端升级）" : "已自动拉取最新版本";
+            const desc = res.latestMsg ? `最新变更：${escapeHtml(res.latestMsg)}` : "";
+            banner.className = "health-banner health-healthy";
+            textEl.innerHTML =
+              `✨ <strong>${title}（${escapeHtml(res.oldSha || "")} → ${escapeHtml(res.newSha || "")}）</strong>` +
+              (desc ? `<br /><span style="font-size:12px;">${desc}</span>` : "");
+            applyBtn.style.display = "inline-flex";
+            applyBtn.textContent = pendingNeedRestart ? "一键重启生效" : "立即刷新生效";
+            banner.style.display = "flex";
+            if (!silent) showToast("已自动拉取最新版本，点击顶部按钮即可生效");
+          } else if (res.status === "dirty_behind") {
+            banner.className = "health-banner health-warning";
+            textEl.innerHTML =
+              `⚠️ <strong>${escapeHtml(res.message || "发现新版本但本地有未提交改动")}</strong>` +
+              (res.latestMsg ? `<br /><span style="font-size:12px;">远端最新：${escapeHtml(res.latestMsg)}</span>` : "");
+            applyBtn.style.display = "none";
+            banner.style.display = "flex";
+            if (!silent) showToast("发现新版本，但本地有未提交改动未覆盖");
+          } else if (!silent) {
+            showToast(res.message || "当前已是最新版本");
+          }
+        } catch (err) {
+          if (!silent) showToast("检查更新失败：" + err.message);
+        } finally {
+          if (checkBtn && !silent) {
+            checkBtn.disabled = false;
+            checkBtn.textContent = "检查更新";
+          }
+        }
+      }
+
+      if (hideBtn) {
+        hideBtn.addEventListener("click", () => { banner.style.display = "none"; });
+      }
+      if (applyBtn) {
+        applyBtn.addEventListener("click", async () => {
+          applyBtn.disabled = true;
+          if (!pendingNeedRestart) {
+            applyBtn.textContent = "正在刷新…";
+            window.location.replace("/?token=" + encodeURIComponent(TOKEN));
+            return;
+          }
+          applyBtn.textContent = "正在重启生效…";
+          window.__restarting = true;
+          let oldBootId = "";
+          try {
+            const r = await apiPost("/api/update/restart", {});
+            oldBootId = (r && r.oldBootId) ? r.oldBootId : "";
+          } catch (_) {
+            // 服务端断开连接属于重启正常现象
+          }
+          await waitServerReadyAndReload(oldBootId);
+        });
+      }
+      if (checkBtn) {
+        checkBtn.addEventListener("click", () => checkAutoUpdate(false));
+      }
+
+      // 页面打开 1.5 秒后在后台静默检查更新，不阻塞首屏扫描
+      setTimeout(() => checkAutoUpdate(true), 1500);
     })();
 
   </script>
